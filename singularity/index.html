@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Singularity</title>
+<meta name="claude:search" content="A real-time Three.js showcase: a living, iridescent liquid-metal core sits inside a 200,000-star spiral galaxy, ringed by orbiting chrome shards under a procedural nebula sky with bloom. Drag to orbit, scroll to zoom, click to fire a shockwave through the galaxy and switch colour palettes. A WebGL space demo with custom shaders, GPU particles and post-processing.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@500;700&family=Inter:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a planetarium show at full volume — dark, luminous, few words.
+   IDEA: an observatory viewport onto a living singularity you can poke.
+   PICTURE: the whole screen is the scene; UI floats as thin glass captions.
+   COLOUR and TYPE: deep-space black, palette-driven light; Unbounded titles, Inter labels.
+   LAYOUT: title bottom-left, controls bottom-right, stats top-right; stacks on phones. */
+:root{color-scheme:dark;--ink:#f3f1ff;--dim:rgba(243,241,255,.62);--glass:rgba(10,8,24,.42);--edge:rgba(255,255,255,.14);--acc:#ffcf7a}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:#03020a;color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;overflow:hidden}
+canvas{display:block;position:fixed;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair}
+.hud{position:fixed;z-index:2;pointer-events:none;padding:clamp(16px,3vw,36px)}
+.hud>*{pointer-events:auto}
+.title{left:0;bottom:0;max-width:560px}
+h1{font:700 clamp(32px,6vw,64px)/1.02 Unbounded,system-ui,sans-serif;margin:0 0 10px;letter-spacing:-.02em;text-wrap:balance;
+  background:linear-gradient(100deg,#fff 20%,var(--acc));-webkit-background-clip:text;background-clip:text;color:transparent}
+.title p{margin:0;color:var(--dim);max-width:44ch}
+.keys{margin-top:12px;font-size:13px;color:var(--dim)}
+kbd{font:500 12px Inter,sans-serif;border:1px solid var(--edge);border-radius:6px;padding:1px 6px;background:var(--glass)}
+.ctl{right:0;bottom:0;display:flex;gap:10px;flex-wrap:wrap;justify-content:flex-end;max-width:520px}
+button{font:500 15px Inter,sans-serif;color:var(--ink);background:var(--glass);border:1px solid var(--edge);border-radius:999px;
+  min-height:44px;padding:0 18px;cursor:pointer;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);transition:border-color .2s,background .2s}
+button:hover{border-color:var(--acc);background:rgba(255,255,255,.08)}
+button:focus-visible{outline:2px solid var(--acc);outline-offset:3px}
+button.on{border-color:var(--acc)}
+.sw{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:8px;background:var(--acc);box-shadow:0 0 10px var(--acc)}
+.stats{right:0;top:0;text-align:right;font-size:13px;color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap}
+#veil{position:fixed;inset:0;z-index:3;display:grid;place-items:center;background:#03020a;transition:opacity 1.6s ease;font:500 15px Inter,sans-serif;color:var(--dim)}
+#veil.gone{opacity:0;pointer-events:none}
+.hide .hud{opacity:0;transition:opacity .4s}
+@media(max-width:600px){
+  .title{bottom:auto;top:0;max-width:100%}.title p{font-size:14px}.keys{display:none}
+  .ctl{left:0;justify-content:center;max-width:none}.stats{display:none}
+  button{padding:0 14px;font-size:14px}
+}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<div id="veil">Igniting the core…</div>
+<div class="hud title">
+  <h1>Singularity</h1>
+  <p>A liquid-metal heart inside a spiral of 200,000 stars. Every pixel here is computed live on your GPU.</p>
+  <div class="keys"><kbd>Drag</kbd> orbit · <kbd>Scroll</kbd> zoom · <kbd>Click</kbd> or <kbd>Space</kbd> shockwave · <kbd>P</kbd> palette · <kbd>H</kbd> hide</div>
+</div>
+<div class="hud stats" id="stats">—</div>
+<div class="hud ctl">
+  <button id="bShock" type="button">Shockwave</button>
+  <button id="bPal" type="button"><span class="sw"></span><span id="palName">Solar</span></button>
+  <button id="bDrift" type="button" class="on">Auto-orbit</button>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+{
+const veil = document.getElementById('veil');
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const small = Math.min(innerWidth, innerHeight) < 700;
+
+let renderer;
+try { renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' }); }
+catch (e) { veil.textContent = 'This scene needs WebGL, which this browser has turned off.'; throw e; }
+renderer.setPixelRatio(Math.min(devicePixelRatio, small ? 1.5 : 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 200);
+camera.position.set(0, 6, 34);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.75;
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true; controls.dampingFactor = 0.05;
+controls.minDistance = 4; controls.maxDistance = 40; controls.enablePan = false;
+controls.autoRotate = true; controls.autoRotateSpeed = reduce ? 0.15 : 0.45;
+
+/* ---------- palettes ---------- */
+const PAL = [
+  { name: 'Solar',       inner: '#ffd08a', outer: '#ff3d6e', accent: '#6ff3ff', veinA: '#ff6a00', veinB: '#ffe39a', neb: '#3a0a2e', neb2: '#0a1a4a', ui: '#ffcf7a' },
+  { name: 'Aurora',      inner: '#c8fff0', outer: '#2a6bff', accent: '#ff5fd2', veinA: '#00ffa3', veinB: '#7ad7ff', neb: '#04263a', neb2: '#1d0b40', ui: '#7affd0' },
+  { name: 'Ultraviolet', inner: '#ffe6ff', outer: '#7b2cff', accent: '#ffb347', veinA: '#d600ff', veinB: '#ff7ae0', neb: '#22063f', neb2: '#3d0620', ui: '#e59bff' },
+  { name: 'Ember',       inner: '#fff1c4', outer: '#ff2a00', accent: '#ffffff', veinA: '#ff2a00', veinB: '#ffb300', neb: '#2a0800', neb2: '#140418', ui: '#ff8a4c' },
+];
+let palIdx = 0;
+const col = k => new THREE.Color(PAL[palIdx][k]);
+const U = {
+  uTime: { value: 0 }, uShockT: { value: 99 }, uShockAmp: { value: 0 },
+  uInner: { value: col('inner') }, uOuter: { value: col('outer') }, uAccent: { value: col('accent') },
+  uVeinA: { value: col('veinA') }, uVeinB: { value: col('veinB') },
+  uNeb: { value: col('neb') }, uNeb2: { value: col('neb2') },
+  uPR: { value: renderer.getPixelRatio() },
+};
+
+const NOISE = /* glsl */`
+vec3 mod289(vec3 x){return x-floor(x*(1./289.))*289.;}vec4 mod289(vec4 x){return x-floor(x*(1./289.))*289.;}
+vec4 permute(vec4 x){return mod289(((x*34.)+1.)*x);}vec4 taylorInvSqrt(vec4 r){return 1.79284291400159-.85373472095314*r;}
+float snoise(vec3 v){const vec2 C=vec2(1./6.,1./3.);const vec4 D=vec4(0.,.5,1.,2.);
+vec3 i=floor(v+dot(v,C.yyy));vec3 x0=v-i+dot(i,C.xxx);vec3 g=step(x0.yzx,x0.xyz);vec3 l=1.-g;
+vec3 i1=min(g.xyz,l.zxy);vec3 i2=max(g.xyz,l.zxy);vec3 x1=x0-i1+C.xxx;vec3 x2=x0-i2+C.yyy;vec3 x3=x0-D.yyy;
+i=mod289(i);vec4 p=permute(permute(permute(i.z+vec4(0.,i1.z,i2.z,1.))+i.y+vec4(0.,i1.y,i2.y,1.))+i.x+vec4(0.,i1.x,i2.x,1.));
+float n_=.142857142857;vec3 ns=n_*D.wyz-D.xzx;vec4 j=p-49.*floor(p*ns.z*ns.z);vec4 x_=floor(j*ns.z);vec4 y_=floor(j-7.*x_);
+vec4 x=x_*ns.x+ns.yyyy;vec4 y=y_*ns.x+ns.yyyy;vec4 h=1.-abs(x)-abs(y);vec4 b0=vec4(x.xy,y.xy);vec4 b1=vec4(x.zw,y.zw);
+vec4 s0=floor(b0)*2.+1.;vec4 s1=floor(b1)*2.+1.;vec4 sh=-step(h,vec4(0.));vec4 a0=b0.xzyw+s0.xzyw*sh.xxyy;vec4 a1=b1.xzyw+s1.xzyw*sh.zzww;
+vec3 p0=vec3(a0.xy,h.x);vec3 p1=vec3(a0.zw,h.y);vec3 p2=vec3(a1.xy,h.z);vec3 p3=vec3(a1.zw,h.w);
+vec4 norm=taylorInvSqrt(vec4(dot(p0,p0),dot(p1,p1),dot(p2,p2),dot(p3,p3)));p0*=norm.x;p1*=norm.y;p2*=norm.z;p3*=norm.w;
+vec4 m=max(.6-vec4(dot(x0,x0),dot(x1,x1),dot(x2,x2),dot(x3,x3)),0.);m=m*m;
+return 42.*dot(m*m,vec4(dot(p0,x0),dot(p1,x1),dot(p2,x2),dot(p3,x3)));}
+`;
+
+/* ---------- 1. nebula sky ---------- */
+const sky = new THREE.Mesh(new THREE.SphereGeometry(90, 64, 32), new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, uniforms: U,
+  vertexShader: `varying vec3 vD;void main(){vD=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+  fragmentShader: `uniform float uTime;uniform vec3 uNeb,uNeb2,uAccent;varying vec3 vD;${NOISE}
+  float fbm(vec3 p){float a=.5,s=0.;for(int i=0;i<5;i++){s+=a*snoise(p);p*=2.03;a*=.5;}return s;}
+  float hash(vec3 p){p=fract(p*.3183099+.1);p*=17.;return fract(p.x*p.y*p.z*(p.x+p.y+p.z));}
+  void main(){vec3 d=normalize(vD);float t=uTime*.006;
+    float n=fbm(d*1.6+vec3(t,0.,-t));float m=fbm(d*3.2-vec3(0.,t,0.)+n);
+    vec3 c=mix(vec3(.004,.003,.012),uNeb*.55,smoothstep(-.2,.7,n));
+    c=mix(c,uNeb2*.6,smoothstep(.1,.9,m)*.7);
+    c+=uAccent*.05*pow(max(m,0.),3.);
+    vec3 q=d*900.;vec3 g=floor(q);float s=hash(g);float star=step(.985,s)*pow(hash(g+3.1),4.)*2.2*smoothstep(.32,0.,length(fract(q)-.5));
+    star*=.6+.4*sin(uTime*2.+s*80.);
+    gl_FragColor=vec4(c+vec3(star),1.);}`
+}));
+scene.add(sky);
+
+/* ---------- 2. the core: physical material + live displacement ---------- */
+const coreMat = new THREE.MeshPhysicalMaterial({
+  color: 0x0c0c14, metalness: 1, roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.08,
+  iridescence: 1, iridescenceIOR: 1.6, iridescenceThicknessRange: [180, 820], envMapIntensity: 1.4,
+});
+coreMat.onBeforeCompile = sh => {
+  Object.assign(sh.uniforms, { uTime: U.uTime, uShockAmp: U.uShockAmp, uVeinA: U.uVeinA, uVeinB: U.uVeinB });
+  sh.vertexShader = `uniform float uTime,uShockAmp;varying float vN;${NOISE}
+  float field(vec3 p){return snoise(p*1.1+vec3(0.,uTime*.22,0.))*.32+snoise(p*2.4-uTime*.35)*.07+snoise(p*5.-uTime*.6)*.012;}
+  vec3 disp(vec3 p){vec3 n=normalize(p);float f=field(p);
+    f+=uShockAmp*.45*sin(n.y*9.-uTime*14.);return p+n*f;}
+  ` + sh.vertexShader
+    .replace('#include <beginnormal_vertex>', `
+      vec3 nrm=normalize(normal);vec3 tg=normalize(cross(nrm,abs(nrm.y)<.99?vec3(0.,1.,0.):vec3(1.,0.,0.)));vec3 bt=cross(nrm,tg);
+      float e=.012;vec3 dp=disp(position);vec3 dt=disp(position+tg*e);vec3 db=disp(position+bt*e);
+      vec3 objectNormal=normalize(cross(dt-dp,db-dp));vN=field(position)+uShockAmp*.4;`)
+    .replace('#include <begin_vertex>', 'vec3 transformed=dp;');
+  sh.fragmentShader = `uniform vec3 uVeinA,uVeinB;varying float vN;\n` + sh.fragmentShader
+    .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+      float vein=smoothstep(.16,.42,vN);totalEmissiveRadiance+=mix(uVeinA,uVeinB,vein)*vein*2.6;`);
+};
+const core = new THREE.Mesh(new THREE.IcosahedronGeometry(1.35, small ? 64 : 128), coreMat);
+scene.add(core);
+const keyLight = new THREE.PointLight(0xffffff, 10, 30); keyLight.position.set(4, 5, 6); scene.add(keyLight);
+
+/* ---------- 3. galaxy: GPU-animated point cloud ---------- */
+const N = small ? 90000 : 200000, R = 13, ARMS = 4;
+const seed = new Float32Array(N * 3), extra = new Float32Array(N * 2);
+const sgn = () => (Math.random() < .5 ? -1 : 1);
+for (let i = 0; i < N; i++) {
+  const r = 2.1 + Math.pow(Math.random(), 1.15) * R;
+  const arm = (i % ARMS) / ARMS * Math.PI * 2;
+  const jit = Math.pow(Math.random(), 2.6) * sgn() * (0.55 - 0.25 * r / R);
+  seed[i * 3] = r + Math.pow(Math.random(), 3) * sgn() * 0.6;
+  seed[i * 3 + 1] = arm + r * 0.42 + jit;
+  seed[i * 3 + 2] = Math.pow(Math.random(), 3) * sgn() * (0.12 + 0.9 * Math.exp(-r * 0.25));
+  extra[i * 2] = Math.random() < 0.012 ? 3 + Math.random() * 3 : 0.4 + Math.random() * 1.2;
+  extra[i * 2 + 1] = Math.random();
+}
+const gGeo = new THREE.BufferGeometry();
+gGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 3), 3));
+gGeo.setAttribute('aSeed', new THREE.BufferAttribute(seed, 3));
+gGeo.setAttribute('aExtra', new THREE.BufferAttribute(extra, 2));
+const galaxy = new THREE.Points(gGeo, new THREE.ShaderMaterial({
+  uniforms: U, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  vertexShader: `uniform float uTime,uShockT,uShockAmp,uPR;uniform vec3 uInner,uOuter,uAccent;
+  attribute vec3 aSeed;attribute vec2 aExtra;varying vec3 vC;
+  void main(){float r=aSeed.x;float a=aSeed.y+uTime*(.05+.55/(r*r*.12+1.));
+    vec3 p=vec3(cos(a)*r,aSeed.z,sin(a)*r);
+    float front=uShockT*9.;float d=r-front;float w=exp(-d*d*.6)*uShockAmp;
+    p.xz+=normalize(p.xz)*w*1.4;p.y+=w*sin(a*5.+r)*.9;
+    vec4 mv=modelViewMatrix*vec4(p,1.);gl_Position=projectionMatrix*mv;
+    gl_PointSize=aExtra.x*uPR*(1.+w*1.5)*(17./-mv.z);
+    float k=smoothstep(2.,${R.toFixed(1)}*.8,r);
+    vC=mix(uInner,uOuter,k);vC=mix(vC,uAccent,step(.93,aExtra.y)*.8);
+    vC*=(.45+.55*(1.-k))*.3;vC+=uAccent*w*.5;}`,
+  fragmentShader: `varying vec3 vC;void main(){float d=length(gl_PointCoord-.5);if(d>.5)discard;
+    float a=pow(1.-d*2.,2.4);gl_FragColor=vec4(vC*a,1.);}`
+}));
+galaxy.frustumCulled = false;
+galaxy.rotation.x = 0.18;
+scene.add(galaxy);
+
+/* ---------- 4. orbiting chrome shards (instancing) ---------- */
+const S = small ? 160 : 300;
+const shards = new THREE.InstancedMesh(new THREE.OctahedronGeometry(0.11, 0),
+  new THREE.MeshPhysicalMaterial({ metalness: 1, roughness: 0.28, clearcoat: 1, envMapIntensity: 0.7 }), S);
+const orb = [], dummy = new THREE.Object3D(), tint = new THREE.Color();
+for (let i = 0; i < S; i++) {
+  orb.push({ r: 2.6 + Math.random() * 1.8, ph: Math.random() * 6.283, sp: 0.25 + Math.random() * 0.35,
+    tilt: (Math.random() - .5) * 0.5, sc: 0.3 + Math.pow(Math.random(), 4) * 1.6, spin: Math.random() * 3 });
+  shards.setColorAt(i, tint.setHSL(Math.random(), 0.35, 0.32));
+}
+scene.add(shards);
+
+/* ---------- post-processing ---------- */
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.85, 0.55, 0.55);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+/* ---------- interaction ---------- */
+let shockStart = -99;
+const shock = () => { shockStart = clock.elapsedTime; };
+const setPal = i => {
+  palIdx = i; document.getElementById('palName').textContent = PAL[i].name;
+  document.documentElement.style.setProperty('--acc', PAL[i].ui);
+};
+const nextPal = () => setPal((palIdx + 1) % PAL.length);
+document.getElementById('bShock').onclick = shock;
+document.getElementById('bPal').onclick = nextPal;
+const bDrift = document.getElementById('bDrift');
+const toggleDrift = () => { controls.autoRotate = !controls.autoRotate; bDrift.classList.toggle('on', controls.autoRotate); };
+bDrift.onclick = toggleDrift;
+let down = null;
+renderer.domElement.addEventListener('pointerdown', e => { down = [e.clientX, e.clientY]; });
+renderer.domElement.addEventListener('pointerup', e => {
+  if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 5) shock(); down = null;
+});
+addEventListener('keydown', e => {
+  if (e.target.tagName === 'BUTTON' && (e.code === 'Space' || e.code === 'Enter')) return;
+  if (e.code === 'Space') { e.preventDefault(); shock(); }
+  else if (e.key === 'p' || e.key === 'P') nextPal();
+  else if (e.key === 'h' || e.key === 'H') document.body.classList.toggle('hide');
+  else if (e.key === 'a' || e.key === 'A') toggleDrift();
+});
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight);
+});
+
+/* ---------- loop ---------- */
+const clock = new THREE.Clock();
+const stats = document.getElementById('stats');
+const lerpTo = (u, k, t) => u.value.lerp(tint.set(PAL[palIdx][k]), t);
+let frames = 0, fpsT = 0, first = true, introDone = false;
+const tris = (core.geometry.index ? core.geometry.index.count : core.geometry.attributes.position.count) / 3;
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
+  U.uTime.value = t * (reduce ? 0.35 : 1);
+  const st = t - shockStart; U.uShockT.value = st; U.uShockAmp.value = st < 6 ? Math.exp(-st * 0.7) : 0;
+  for (const k of ['uInner', 'uOuter', 'uAccent', 'uVeinA', 'uVeinB', 'uNeb', 'uNeb2']) lerpTo(U[k], k.slice(1, 2).toLowerCase() + k.slice(2), dt * 2.5);
+
+  if (!introDone) {
+    const d = camera.position.length(), goal = small ? 13 : 10.5;
+    camera.position.setLength(d + (goal - d) * Math.min(1, dt * 1.4));
+    if (Math.abs(d - goal) < 0.05) introDone = true;
+  }
+  controls.update();
+  core.rotation.y += dt * 0.12;
+  const s = 1 + U.uShockAmp.value * 0.12; core.scale.setScalar(s);
+  keyLight.color.copy(U.uVeinB.value);
+
+  const tt = U.uTime.value;
+  for (let i = 0; i < S; i++) {
+    const o = orb[i], a = o.ph + tt * o.sp, push = U.uShockAmp.value * 1.6 * Math.exp(-((o.r - st * 9) ** 2) * 0.6);
+    const r = o.r + push;
+    dummy.position.set(Math.cos(a) * r, Math.sin(a * 2 + o.ph) * 0.25 + o.tilt * Math.sin(a) * r, Math.sin(a) * r);
+    dummy.rotation.set(tt * o.spin, tt * o.spin * 0.7, 0);
+    dummy.scale.setScalar(o.sc);
+    dummy.updateMatrix(); shards.setMatrixAt(i, dummy.matrix);
+  }
+  shards.instanceMatrix.needsUpdate = true;
+  shards.rotation.x = 0.18;
+
+  composer.render();
+  if (first) { first = false; veil.classList.add('gone'); }
+  frames++; fpsT += dt;
+  if (fpsT > 0.5) {
+    stats.textContent = `${Math.round(frames / fpsT)} fps · ${N.toLocaleString()} stars · ${S} shards · ${Math.round(tris).toLocaleString()} core triangles`;
+    frames = 0; fpsT = 0;
+  }
+});
+}
+</script>
+</body>
+</html>
